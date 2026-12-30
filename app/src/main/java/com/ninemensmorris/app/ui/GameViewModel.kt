@@ -1,6 +1,8 @@
 package com.ninemensmorris.app.ui
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.ninemensmorris.app.engine.AiDifficulty
 import com.ninemensmorris.app.engine.GameAction
 import com.ninemensmorris.app.engine.GameConfig
 import com.ninemensmorris.app.engine.GameMode
@@ -9,10 +11,15 @@ import com.ninemensmorris.app.engine.Mill
 import com.ninemensmorris.app.engine.NineMensMorrisEngine
 import com.ninemensmorris.app.engine.Player
 import com.ninemensmorris.app.engine.TurnAction
+import com.ninemensmorris.app.engine.ai.NineMensMorrisAi
+import com.ninemensmorris.app.ui.theme.ThemeMode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class AppScreen {
     HOME,
@@ -21,25 +28,50 @@ enum class AppScreen {
 
 data class GameUiState(
     val screen: AppScreen = AppScreen.HOME,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val flyingEnabled: Boolean = true,
+    val selectedAiDifficulty: AiDifficulty = AiDifficulty.MEDIUM,
+    val humanPlaysFirst: Boolean = true,
     val gameState: GameState = NineMensMorrisEngine.createInitialState(),
     val selectedPosition: Int? = null,
     val validDestinations: Set<Int> = emptySet(),
     val movablePositions: Set<Int> = emptySet(),
     val capturablePositions: Set<Int> = emptySet(),
     val activeMills: List<Pair<Mill, Player>> = emptyList(),
+    val isAiThinking: Boolean = false,
     val canUndo: Boolean = false,
     val showRulesSheet: Boolean = false
 )
 
-class GameViewModel : ViewModel() {
+class GameViewModel @JvmOverloads constructor(
+    private val aiThinkDelayMs: Long = 380L,
+    private val aiCaptureDelayMs: Long = 460L
+) : ViewModel() {
 
     private val history = ArrayDeque<GameState>()
+    private var aiJob: Job? = null
+
     private val _uiState = MutableStateFlow(buildUiState(NineMensMorrisEngine.createInitialState()))
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
+    fun setThemeMode(mode: ThemeMode) {
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun cycleThemeMode() {
+        _uiState.update { it.copy(themeMode = it.themeMode.next()) }
+    }
+
     fun setFlyingEnabled(enabled: Boolean) {
         _uiState.update { it.copy(flyingEnabled = enabled) }
+    }
+
+    fun setAiDifficulty(difficulty: AiDifficulty) {
+        _uiState.update { it.copy(selectedAiDifficulty = difficulty) }
+    }
+
+    fun setHumanPlaysFirst(first: Boolean) {
+        _uiState.update { it.copy(humanPlaysFirst = first) }
     }
 
     fun setShowRules(visible: Boolean) {
@@ -47,58 +79,92 @@ class GameViewModel : ViewModel() {
     }
 
     fun startLocalTwoPlayerGame() {
-        history.clear()
-        val config = GameConfig(
-            mode = GameMode.LocalTwoPlayer,
-            flyingEnabled = _uiState.value.flyingEnabled
+        val current = _uiState.value
+        startGameWithConfig(
+            GameConfig(
+                mode = GameMode.LocalTwoPlayer,
+                flyingEnabled = current.flyingEnabled
+            )
         )
+    }
+
+    fun startVsAiGame() {
+        val current = _uiState.value
+        val aiPlayer = if (current.humanPlaysFirst) Player.TWO else Player.ONE
+        startGameWithConfig(
+            GameConfig(
+                mode = GameMode.VsAi(
+                    difficulty = current.selectedAiDifficulty,
+                    aiPlayer = aiPlayer
+                ),
+                flyingEnabled = current.flyingEnabled
+            )
+        )
+    }
+
+    private fun startGameWithConfig(config: GameConfig) {
+        cancelAiJob()
+        history.clear()
         val initial = NineMensMorrisEngine.createInitialState(config)
+        val current = _uiState.value
         _uiState.value = buildUiState(
             gameState = initial,
-            screen = AppScreen.PLAYING,
-            flyingEnabled = config.flyingEnabled,
-            showRulesSheet = false
+            base = current.copy(screen = AppScreen.PLAYING, showRulesSheet = false, isAiThinking = false)
         )
+        scheduleAiTurnIfNeeded()
     }
 
     fun restartGame() {
-        val config = _uiState.value.gameState.config
-        history.clear()
-        val initial = NineMensMorrisEngine.createInitialState(config)
-        _uiState.value = buildUiState(
-            gameState = initial,
-            screen = AppScreen.PLAYING,
-            flyingEnabled = config.flyingEnabled,
-            showRulesSheet = false
-        )
+        startGameWithConfig(_uiState.value.gameState.config)
     }
 
     fun returnHome() {
+        cancelAiJob()
         history.clear()
         _uiState.update {
             it.copy(
                 screen = AppScreen.HOME,
                 selectedPosition = null,
                 validDestinations = emptySet(),
+                isAiThinking = false,
                 canUndo = false
             )
         }
     }
 
     fun undo() {
-        val previous = history.removeLastOrNull() ?: return
+        val current = _uiState.value
+        if (history.isEmpty()) return
+
+        cancelAiJob()
+        val mode = current.gameState.config.mode
+
+        val targetState: GameState = when (mode) {
+            GameMode.LocalTwoPlayer -> history.removeLast()
+            is GameMode.VsAi -> {
+                // Roll back past AI replies so Undo lands cleanly on the human's previous decision.
+                var popped = history.removeLast()
+                while (popped.currentPlayer == mode.aiPlayer && history.isNotEmpty()) {
+                    popped = history.removeLast()
+                }
+                popped
+            }
+        }
+
         _uiState.value = buildUiState(
-            gameState = previous,
-            screen = _uiState.value.screen,
-            flyingEnabled = _uiState.value.flyingEnabled,
-            showRulesSheet = _uiState.value.showRulesSheet
+            gameState = targetState,
+            base = current.copy(isAiThinking = false)
         )
+        scheduleAiTurnIfNeeded()
     }
 
     fun onPointTapped(position: Int) {
         val currentUi = _uiState.value
         val state = currentUi.gameState
-        if (state.isGameOver) return
+        if (state.isGameOver || currentUi.isAiThinking) return
+
+        val mode = state.config.mode
+        if (mode is GameMode.VsAi && state.currentPlayer == mode.aiPlayer) return
 
         when (state.turnAction) {
             TurnAction.PLACE -> {
@@ -113,7 +179,6 @@ class GameViewModel : ViewModel() {
                 val selected = currentUi.selectedPosition
                 when {
                     selected == position -> {
-                        // Tapping the selected piece again deselects it.
                         _uiState.update {
                             it.copy(selectedPosition = null, validDestinations = emptySet())
                         }
@@ -152,29 +217,78 @@ class GameViewModel : ViewModel() {
         history.addLast(currentUi.gameState)
         _uiState.value = buildUiState(
             gameState = nextState,
-            screen = currentUi.screen,
-            flyingEnabled = currentUi.flyingEnabled,
-            showRulesSheet = currentUi.showRulesSheet
+            base = currentUi.copy(isAiThinking = false)
         )
+        scheduleAiTurnIfNeeded()
+    }
+
+    private fun scheduleAiTurnIfNeeded() {
+        val currentUi = _uiState.value
+        if (currentUi.screen != AppScreen.PLAYING) return
+
+        val state = currentUi.gameState
+        if (state.isGameOver) return
+
+        val mode = state.config.mode as? GameMode.VsAi ?: return
+        if (state.currentPlayer != mode.aiPlayer) return
+
+        cancelAiJob()
+        _uiState.update { it.copy(isAiThinking = true, selectedPosition = null, validDestinations = emptySet()) }
+
+        aiJob = viewModelScope.launch {
+            val pauseMs = if (state.turnAction == TurnAction.CAPTURE) aiCaptureDelayMs else aiThinkDelayMs
+            if (pauseMs > 0L) delay(pauseMs)
+
+            val ai = NineMensMorrisAi(mode.difficulty)
+            val action = ai.chooseAction(state)
+
+            // Guard against stale job after undo/restart
+            val latest = _uiState.value
+            if (latest.screen != AppScreen.PLAYING || latest.gameState != state) return@launch
+
+            val nextState = NineMensMorrisEngine.tryApplyAction(state, action) ?: return@launch
+            history.addLast(state)
+            _uiState.value = buildUiState(
+                gameState = nextState,
+                base = latest.copy(isAiThinking = false)
+            )
+
+            // If the AI formed a mill, it still has a pending capture turn; schedule it cleanly.
+            scheduleAiTurnIfNeeded()
+        }
+    }
+
+    private fun cancelAiJob() {
+        aiJob?.cancel()
+        aiJob = null
+    }
+
+    private fun canUndoInCurrentState(state: GameState): Boolean {
+        if (history.isEmpty()) return false
+        val mode = state.config.mode
+        return when (mode) {
+            GameMode.LocalTwoPlayer -> true
+            is GameMode.VsAi -> history.any { it.currentPlayer != mode.aiPlayer }
+        }
     }
 
     private fun buildUiState(
         gameState: GameState,
-        screen: AppScreen = AppScreen.HOME,
-        flyingEnabled: Boolean = gameState.config.flyingEnabled,
-        showRulesSheet: Boolean = false
+        base: GameUiState = GameUiState()
     ): GameUiState {
-        return GameUiState(
-            screen = screen,
-            flyingEnabled = flyingEnabled,
+        return base.copy(
             gameState = gameState,
             selectedPosition = null,
             validDestinations = emptySet(),
             movablePositions = NineMensMorrisEngine.getMovablePositions(gameState),
             capturablePositions = NineMensMorrisEngine.getCapturablePositions(gameState),
             activeMills = NineMensMorrisEngine.allActiveMills(gameState.board),
-            canUndo = history.isNotEmpty(),
-            showRulesSheet = showRulesSheet
+            canUndo = canUndoInCurrentState(gameState)
         )
+    }
+
+    override fun onCleared() {
+        cancelAiJob()
+        super.onCleared()
     }
 }

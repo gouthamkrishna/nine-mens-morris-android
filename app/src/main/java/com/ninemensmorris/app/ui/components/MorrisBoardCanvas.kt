@@ -34,7 +34,8 @@ import com.ninemensmorris.app.engine.GameState
 import com.ninemensmorris.app.engine.Mill
 import com.ninemensmorris.app.engine.Player
 import com.ninemensmorris.app.engine.TurnAction
-import com.ninemensmorris.app.ui.theme.FlatPalette
+import com.ninemensmorris.app.ui.theme.AppTheme
+import com.ninemensmorris.app.ui.theme.FlatColors
 import kotlin.math.hypot
 
 @Composable
@@ -44,13 +45,15 @@ fun MorrisBoardCanvas(
     validDestinations: Set<Int>,
     capturablePositions: Set<Int>,
     activeMills: List<Pair<Mill, Player>>,
+    interactionEnabled: Boolean,
     onPointTapped: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = AppTheme.colors
     val haptic = LocalHapticFeedback.current
     val latestOnTap by rememberUpdatedState(onPointTapped)
+    val latestEnabled by rememberUpdatedState(interactionEnabled)
 
-    // Subtle flat pulse used only for capturable targets so they stand out cleanly.
     val pulseTransition = rememberInfiniteTransition(label = "capturePulse")
     val capturePulse by pulseTransition.animateFloat(
         initialValue = 0f,
@@ -68,8 +71,8 @@ fun MorrisBoardCanvas(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .background(FlatPalette.BoardSurface, shape)
-            .border(1.5.dp, FlatPalette.Border, shape)
+            .background(colors.boardSurface, shape)
+            .border(1.5.dp, colors.border, shape)
             .padding(20.dp)
     ) {
         Canvas(
@@ -77,6 +80,8 @@ fun MorrisBoardCanvas(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures { tapOffset ->
+                        if (!latestEnabled) return@detectTapGestures
+
                         val minDim = minOf(size.width, size.height).toFloat()
                         val padding = minDim * 0.08f
                         val gridSpan = minDim - padding * 2f
@@ -123,7 +128,7 @@ fun MorrisBoardCanvas(
             val lineStroke = (step * 0.065f).coerceIn(2.dp.toPx(), 4.dp.toPx())
             for ((u, v) in BoardTopology.EDGES) {
                 drawLine(
-                    color = FlatPalette.BoardLine,
+                    color = colors.boardLine,
                     start = pointOffset(u),
                     end = pointOffset(v),
                     strokeWidth = lineStroke,
@@ -136,7 +141,7 @@ fun MorrisBoardCanvas(
             for ((mill, _) in activeMills) {
                 val isFresh = mill in newlyFormedSet
                 drawLine(
-                    color = if (isFresh) FlatPalette.MillAccent else FlatPalette.MillAccent.copy(alpha = 0.45f),
+                    color = if (isFresh) colors.millAccent else colors.millAccent.copy(alpha = 0.45f),
                     start = pointOffset(mill.a),
                     end = pointOffset(mill.c),
                     strokeWidth = if (isFresh) lineStroke * 2.1f else lineStroke * 1.45f,
@@ -144,11 +149,11 @@ fun MorrisBoardCanvas(
                 )
             }
 
-            // 3. Subtle last-move trail marker for positional clarity
+            // 3. Subtle last-move origin marker
             val lastMove = gameState.lastMove
             if (lastMove?.from != null && lastMove.to != null) {
                 drawCircle(
-                    color = FlatPalette.LastMoveMarker.copy(alpha = 0.25f),
+                    color = colors.lastMoveMarker.copy(alpha = 0.30f),
                     radius = step * 0.14f,
                     center = pointOffset(lastMove.from)
                 )
@@ -156,8 +161,8 @@ fun MorrisBoardCanvas(
 
             val pieceRadius = step * 0.34f
             val emptyDotRadius = step * 0.105f
-            val activePlayerColor = playerFillColor(gameState.currentPlayer)
-            val activePlayerSoft = playerSoftColor(gameState.currentPlayer)
+            val activePlayerColor = playerFillColor(gameState.currentPlayer, colors)
+            val activePlayerSoft = playerSoftColor(gameState.currentPlayer, colors)
 
             // 4. Draw all 24 points & pieces
             for (pos in 0 until BoardTopology.POINT_COUNT) {
@@ -165,11 +170,12 @@ fun MorrisBoardCanvas(
                 val owner = gameState.board[pos]
 
                 if (owner == null) {
-                    val isValidDest = pos in validDestinations
-                    val isPlaceableHint = gameState.turnAction == TurnAction.PLACE && !gameState.isGameOver
+                    val isValidDest = interactionEnabled && pos in validDestinations
+                    val isPlaceableHint = interactionEnabled &&
+                        gameState.turnAction == TurnAction.PLACE &&
+                        !gameState.isGameOver
 
                     if (isValidDest) {
-                        // Crisp flat destination ring
                         drawCircle(
                             color = activePlayerSoft,
                             radius = pieceRadius * 0.82f,
@@ -188,14 +194,14 @@ fun MorrisBoardCanvas(
                         )
                     } else {
                         drawCircle(
-                            color = if (isPlaceableHint) FlatPalette.EmptyNode else FlatPalette.BoardLine,
+                            color = if (isPlaceableHint) colors.emptyNode else colors.boardLine,
                             radius = emptyDotRadius,
                             center = center
                         )
                     }
                 } else {
-                    val isSelected = pos == selectedPosition
-                    val isCapturable = pos in capturablePositions
+                    val isSelected = interactionEnabled && pos == selectedPosition
+                    val isCapturable = interactionEnabled && pos in capturablePositions
                     val isLastPlacedOrMoved = lastMove?.to == pos && lastMove.captured == null
 
                     drawPiece(
@@ -205,7 +211,8 @@ fun MorrisBoardCanvas(
                         isSelected = isSelected,
                         isCapturable = isCapturable,
                         isLastTarget = isLastPlacedOrMoved,
-                        capturePulse = capturePulse
+                        capturePulse = capturePulse,
+                        colors = colors
                     )
                 }
             }
@@ -220,16 +227,17 @@ private fun DrawScope.drawPiece(
     isSelected: Boolean,
     isCapturable: Boolean,
     isLastTarget: Boolean,
-    capturePulse: Float
+    capturePulse: Float,
+    colors: FlatColors
 ) {
-    val fillColor = playerFillColor(owner)
-    val innerRingColor = playerInnerColor(owner)
+    val fillColor = playerFillColor(owner, colors)
+    val innerRingColor = playerInnerColor(owner, colors)
+    val onFillColor = playerOnFillColor(owner, colors)
     val radius = if (isSelected) baseRadius * 1.1f else baseRadius
 
-    // Selection flat outer ring
     if (isSelected) {
         drawCircle(
-            color = fillColor.copy(alpha = 0.16f),
+            color = fillColor.copy(alpha = 0.18f),
             radius = radius * 1.38f,
             center = center
         )
@@ -241,16 +249,15 @@ private fun DrawScope.drawPiece(
         )
     }
 
-    // Capturable crimson flat target halo
     if (isCapturable) {
         val haloScale = 1.24f + 0.14f * capturePulse
         drawCircle(
-            color = FlatPalette.CaptureSoft,
+            color = colors.captureSoft,
             radius = radius * haloScale,
             center = center
         )
         drawCircle(
-            color = FlatPalette.CaptureAccent,
+            color = colors.captureAccent,
             radius = radius * haloScale,
             center = center,
             style = Stroke(width = 2.5.dp.toPx())
@@ -264,7 +271,7 @@ private fun DrawScope.drawPiece(
         center = center
     )
 
-    // Minimalist flat inner geometric ring
+    // Minimalist flat inner ring
     drawCircle(
         color = innerRingColor,
         radius = radius * 0.64f,
@@ -272,19 +279,18 @@ private fun DrawScope.drawPiece(
         style = Stroke(width = 1.5.dp.toPx())
     )
 
-    // Tiny center dot to indicate the most recent move or capture target
     if (isCapturable) {
         val crossSize = radius * 0.28f
         val stroke = 2.dp.toPx()
         drawLine(
-            color = Color.White,
+            color = onFillColor,
             start = Offset(center.x - crossSize, center.y - crossSize),
             end = Offset(center.x + crossSize, center.y + crossSize),
             strokeWidth = stroke,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = Color.White,
+            color = onFillColor,
             start = Offset(center.x + crossSize, center.y - crossSize),
             end = Offset(center.x - crossSize, center.y + crossSize),
             strokeWidth = stroke,
@@ -292,24 +298,29 @@ private fun DrawScope.drawPiece(
         )
     } else if (isLastTarget) {
         drawCircle(
-            color = FlatPalette.BoardSurface.copy(alpha = 0.85f),
+            color = onFillColor.copy(alpha = 0.85f),
             radius = radius * 0.18f,
             center = center
         )
     }
 }
 
-fun playerFillColor(player: Player): Color = when (player) {
-    Player.ONE -> FlatPalette.PlayerOne
-    Player.TWO -> FlatPalette.PlayerTwo
+fun playerFillColor(player: Player, colors: FlatColors): Color = when (player) {
+    Player.ONE -> colors.playerOne
+    Player.TWO -> colors.playerTwo
 }
 
-fun playerInnerColor(player: Player): Color = when (player) {
-    Player.ONE -> FlatPalette.PlayerOneInner
-    Player.TWO -> FlatPalette.PlayerTwoInner
+fun playerInnerColor(player: Player, colors: FlatColors): Color = when (player) {
+    Player.ONE -> colors.playerOneInner
+    Player.TWO -> colors.playerTwoInner
 }
 
-fun playerSoftColor(player: Player): Color = when (player) {
-    Player.ONE -> FlatPalette.PlayerOneSoft
-    Player.TWO -> FlatPalette.PlayerTwoSoft
+fun playerSoftColor(player: Player, colors: FlatColors): Color = when (player) {
+    Player.ONE -> colors.playerOneSoft
+    Player.TWO -> colors.playerTwoSoft
+}
+
+fun playerOnFillColor(player: Player, colors: FlatColors): Color = when (player) {
+    Player.ONE -> colors.playerOneOnFill
+    Player.TWO -> colors.playerTwoOnFill
 }

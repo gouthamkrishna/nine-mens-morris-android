@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -36,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.ninemensmorris.app.engine.BoardTopology
+import com.ninemensmorris.app.engine.GameMode
 import com.ninemensmorris.app.engine.GameState
 import com.ninemensmorris.app.engine.GameStatus
 import com.ninemensmorris.app.engine.Player
@@ -44,7 +48,10 @@ import com.ninemensmorris.app.engine.TurnAction
 import com.ninemensmorris.app.ui.GameUiState
 import com.ninemensmorris.app.ui.components.MorrisBoardCanvas
 import com.ninemensmorris.app.ui.components.playerFillColor
-import com.ninemensmorris.app.ui.theme.FlatPalette
+import com.ninemensmorris.app.ui.components.playerOnFillColor
+import com.ninemensmorris.app.ui.theme.AppTheme
+import com.ninemensmorris.app.ui.theme.FlatColors
+import com.ninemensmorris.app.ui.theme.ThemeMode
 
 @Composable
 fun GameScreen(
@@ -53,14 +60,38 @@ fun GameScreen(
     onUndo: () -> Unit,
     onRestart: () -> Unit,
     onBackHome: () -> Unit,
-    onOpenRules: () -> Unit
+    onOpenRules: () -> Unit,
+    onCycleTheme: () -> Unit
 ) {
+    val colors = AppTheme.colors
     val state = uiState.gameState
+    val mode = state.config.mode
+
+    // In VsAi mode, always seat the human player at the bottom and the AI at the top.
+    val topPlayer: Player
+    val bottomPlayer: Player
+    when (mode) {
+        GameMode.LocalTwoPlayer -> {
+            topPlayer = Player.TWO
+            bottomPlayer = Player.ONE
+        }
+
+        is GameMode.VsAi -> {
+            topPlayer = mode.aiPlayer
+            bottomPlayer = mode.aiPlayer.opponent()
+        }
+    }
+
+    val themeIcon = when (uiState.themeMode) {
+        ThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto
+        ThemeMode.LIGHT -> Icons.Outlined.LightMode
+        ThemeMode.DARK -> Icons.Outlined.DarkMode
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(FlatPalette.Background)
+            .background(colors.background)
             .safeDrawingPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween
@@ -74,30 +105,35 @@ fun GameScreen(
             FlatIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back to menu",
+                colors = colors,
                 onClick = onBackHome
             )
 
-            PhaseBadge(state = state)
+            PhaseBadge(state = state, colors = colors)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FlatIconButton(
-                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                    contentDescription = "How to play",
-                    onClick = onOpenRules
+                    icon = themeIcon,
+                    contentDescription = "Theme: ${uiState.themeMode.label}",
+                    colors = colors,
+                    onClick = onCycleTheme
                 )
                 FlatIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Restart game",
-                    onClick = onRestart
+                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = "How to play",
+                    colors = colors,
+                    onClick = onOpenRules
                 )
             }
         }
 
-        // 2. Player 2 HUD (Top)
+        // 2. Top Player HUD
         PlayerHudCard(
-            player = Player.TWO,
+            player = topPlayer,
+            label = playerDisplayLabel(topPlayer, mode),
             state = state,
-            isActive = !state.isGameOver && state.currentPlayer == Player.TWO
+            isActive = !state.isGameOver && state.currentPlayer == topPlayer,
+            colors = colors
         )
 
         // 3. Status Prompt Strip + Board
@@ -108,7 +144,9 @@ fun GameScreen(
         ) {
             StatusBanner(
                 state = state,
-                hasSelection = uiState.selectedPosition != null
+                hasSelection = uiState.selectedPosition != null,
+                isAiThinking = uiState.isAiThinking,
+                colors = colors
             )
 
             MorrisBoardCanvas(
@@ -117,18 +155,21 @@ fun GameScreen(
                 validDestinations = uiState.validDestinations,
                 capturablePositions = uiState.capturablePositions,
                 activeMills = uiState.activeMills,
+                interactionEnabled = !state.isGameOver && !uiState.isAiThinking,
                 onPointTapped = onPointTapped
             )
         }
 
-        // 4. Player 1 HUD (Bottom)
+        // 4. Bottom Player HUD
         PlayerHudCard(
-            player = Player.ONE,
+            player = bottomPlayer,
+            label = playerDisplayLabel(bottomPlayer, mode),
             state = state,
-            isActive = !state.isGameOver && state.currentPlayer == Player.ONE
+            isActive = !state.isGameOver && state.currentPlayer == bottomPlayer,
+            colors = colors
         )
 
-        // 5. Bottom Controls (Undo & Move Count)
+        // 5. Bottom Controls (Undo, Moves, Reset)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -138,6 +179,7 @@ fun GameScreen(
                 icon = Icons.AutoMirrored.Rounded.Undo,
                 label = "Undo",
                 enabled = uiState.canUndo,
+                colors = colors,
                 onClick = onUndo
             )
 
@@ -146,13 +188,14 @@ fun GameScreen(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.sp,
-                color = FlatPalette.TextMuted
+                color = colors.textMuted
             )
 
             FlatActionPill(
                 icon = Icons.Rounded.Refresh,
                 label = "Reset",
                 enabled = state.moveCount > 0 || state.turnAction == TurnAction.CAPTURE,
+                colors = colors,
                 onClick = onRestart
             )
         }
@@ -161,15 +204,27 @@ fun GameScreen(
     if (state.isGameOver) {
         GameOverDialog(
             status = state.status,
+            mode = mode,
             moveCount = state.moveCount,
+            colors = colors,
             onPlayAgain = onRestart,
             onBackHome = onBackHome
         )
     }
 }
 
+private fun playerDisplayLabel(player: Player, mode: GameMode): String = when (mode) {
+    GameMode.LocalTwoPlayer -> player.displayName
+    is GameMode.VsAi -> {
+        if (player == mode.aiPlayer) "AI · ${mode.difficulty.label}" else "You"
+    }
+}
+
 @Composable
-private fun PhaseBadge(state: GameState) {
+private fun PhaseBadge(
+    state: GameState,
+    colors: FlatColors
+) {
     val isCapture = !state.isGameOver && state.turnAction == TurnAction.CAPTURE
     val label = when {
         state.isGameOver -> "GAME OVER"
@@ -179,9 +234,9 @@ private fun PhaseBadge(state: GameState) {
         else -> "PHASE 3 · FLYING"
     }
 
-    val bg = if (isCapture) FlatPalette.CaptureSoft else FlatPalette.Surface
-    val borderColor = if (isCapture) FlatPalette.CaptureAccent else FlatPalette.Border
-    val textColor = if (isCapture) FlatPalette.CaptureAccent else FlatPalette.TextPrimary
+    val bg = if (isCapture) colors.captureSoft else colors.surface
+    val borderColor = if (isCapture) colors.captureAccent else colors.border
+    val textColor = if (isCapture) colors.captureAccent else colors.textPrimary
 
     Box(
         modifier = Modifier
@@ -202,24 +257,44 @@ private fun PhaseBadge(state: GameState) {
 @Composable
 private fun StatusBanner(
     state: GameState,
-    hasSelection: Boolean
+    hasSelection: Boolean,
+    isAiThinking: Boolean,
+    colors: FlatColors
 ) {
+    val mode = state.config.mode
     val (text, accentColor) = when (val status = state.status) {
-        is GameStatus.Won -> "${status.winner.displayName} wins!" to playerFillColor(status.winner)
-        is GameStatus.Draw -> "Game drawn" to FlatPalette.TextSecondary
-        is GameStatus.InProgress -> {
-            val name = state.currentPlayer.displayName
-            val color = playerFillColor(state.currentPlayer)
-            when (state.turnAction) {
-                TurnAction.PLACE -> "$name — Tap an empty point to place" to color
-                TurnAction.CAPTURE -> "$name formed a mill — Tap an opponent piece to remove" to FlatPalette.CaptureAccent
-                TurnAction.MOVE -> {
-                    val isFlying = state.currentPhase == PlayerPhase.FLYING
-                    when {
-                        hasSelection && isFlying -> "$name — Tap any empty point to fly" to color
-                        hasSelection -> "$name — Tap a highlighted point to move" to color
-                        isFlying -> "$name (Flying) — Select any piece" to color
-                        else -> "$name — Select a piece to move" to color
+        is GameStatus.Won -> {
+            val winnerText = when (mode) {
+                GameMode.LocalTwoPlayer -> "${status.winner.displayName} wins!"
+                is GameMode.VsAi -> if (status.winner == mode.aiPlayer) "AI wins!" else "You win!"
+            }
+            winnerText to playerFillColor(status.winner, colors)
+        }
+
+        is GameStatus.Draw -> "Game drawn" to colors.textSecondary
+        GameStatus.InProgress -> {
+            val name = playerDisplayLabel(state.currentPlayer, mode)
+            val color = playerFillColor(state.currentPlayer, colors)
+
+            if (isAiThinking) {
+                val aiActionText = if (state.turnAction == TurnAction.CAPTURE) {
+                    "$name formed a mill · Choosing capture…"
+                } else {
+                    "$name is thinking…"
+                }
+                aiActionText to color
+            } else {
+                when (state.turnAction) {
+                    TurnAction.PLACE -> "$name — Tap an empty point to place" to color
+                    TurnAction.CAPTURE -> "$name formed a mill — Tap an opponent piece to remove" to colors.captureAccent
+                    TurnAction.MOVE -> {
+                        val isFlying = state.currentPhase == PlayerPhase.FLYING
+                        when {
+                            hasSelection && isFlying -> "$name — Tap any empty point to fly" to color
+                            hasSelection -> "$name — Tap a highlighted point to move" to color
+                            isFlying -> "$name (Flying) — Select any piece" to color
+                            else -> "$name — Select a piece to move" to color
+                        }
                     }
                 }
             }
@@ -229,8 +304,8 @@ private fun StatusBanner(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(FlatPalette.BoardSurface, RoundedCornerShape(12.dp))
-            .border(1.dp, FlatPalette.Border, RoundedCornerShape(12.dp))
+            .background(colors.boardSurface, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -245,7 +320,7 @@ private fun StatusBanner(
             text = text,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = FlatPalette.TextPrimary,
+            color = colors.textPrimary,
             textAlign = TextAlign.Center
         )
     }
@@ -254,22 +329,25 @@ private fun StatusBanner(
 @Composable
 private fun PlayerHudCard(
     player: Player,
+    label: String,
     state: GameState,
-    isActive: Boolean
+    isActive: Boolean,
+    colors: FlatColors
 ) {
-    val playerColor = playerFillColor(player)
+    val playerColor = playerFillColor(player, colors)
+    val onPlayerColor = playerOnFillColor(player, colors)
     val unplaced = state.unplacedCount(player)
     val onBoard = state.onBoardCount(player)
     val phase = state.phaseOf(player)
 
     val cardShape = RoundedCornerShape(14.dp)
-    val borderColor = if (isActive) playerColor else FlatPalette.Border
+    val borderColor = if (isActive) playerColor else colors.border
     val borderWidth = if (isActive) 2.dp else 1.dp
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(FlatPalette.BoardSurface, cardShape)
+            .background(colors.boardSurface, cardShape)
             .border(borderWidth, borderColor, cardShape)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -290,10 +368,10 @@ private fun PlayerHudCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = player.displayName,
+                        text = label,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = FlatPalette.TextPrimary
+                        color = colors.textPrimary
                     )
                     if (isActive) {
                         Box(
@@ -306,14 +384,14 @@ private fun PlayerHudCard(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp,
-                                color = Color.White
+                                color = onPlayerColor
                             )
                         }
                     }
                     if (phase == PlayerPhase.FLYING && !state.isGameOver) {
                         Box(
                             modifier = Modifier
-                                .background(FlatPalette.MillAccent.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
+                                .background(colors.millAccent.copy(alpha = 0.22f), RoundedCornerShape(4.dp))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
@@ -321,7 +399,7 @@ private fun PlayerHudCard(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp,
-                                color = FlatPalette.TextPrimary
+                                color = colors.textPrimary
                             )
                         }
                     }
@@ -334,7 +412,7 @@ private fun PlayerHudCard(
                 Text(
                     text = subtext,
                     fontSize = 12.sp,
-                    color = FlatPalette.TextSecondary
+                    color = colors.textSecondary
                 )
             }
         }
@@ -344,7 +422,6 @@ private fun PlayerHudCard(
             for (i in 0 until BoardTopology.PIECES_PER_PLAYER) {
                 when {
                     i < unplaced -> {
-                        // Unplaced in hand (solid dot)
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
@@ -353,7 +430,6 @@ private fun PlayerHudCard(
                     }
 
                     i < unplaced + onBoard -> {
-                        // Active on board (crisp ring)
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
@@ -362,11 +438,10 @@ private fun PlayerHudCard(
                     }
 
                     else -> {
-                        // Captured / lost (muted dot)
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
-                                .background(FlatPalette.LostPip, CircleShape)
+                                .background(colors.lostPip, CircleShape)
                         )
                     }
                 }
@@ -379,21 +454,22 @@ private fun PlayerHudCard(
 private fun FlatIconButton(
     icon: ImageVector,
     contentDescription: String,
+    colors: FlatColors,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(FlatPalette.BoardSurface)
-            .border(1.dp, FlatPalette.Border, RoundedCornerShape(12.dp))
+            .background(colors.boardSurface)
+            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = FlatPalette.TextPrimary,
+            tint = colors.textPrimary,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -404,14 +480,15 @@ private fun FlatActionPill(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
+    colors: FlatColors,
     onClick: () -> Unit
 ) {
-    val contentColor = if (enabled) FlatPalette.TextPrimary else FlatPalette.TextMuted
+    val contentColor = if (enabled) colors.textPrimary else colors.textMuted
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) FlatPalette.BoardSurface else FlatPalette.Surface)
-            .border(1.dp, FlatPalette.Border, RoundedCornerShape(12.dp))
+            .background(if (enabled) colors.boardSurface else colors.surface)
+            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -435,7 +512,9 @@ private fun FlatActionPill(
 @Composable
 private fun GameOverDialog(
     status: GameStatus,
+    mode: GameMode,
     moveCount: Int,
+    colors: FlatColors,
     onPlayAgain: () -> Unit,
     onBackHome: () -> Unit
 ) {
@@ -445,15 +524,18 @@ private fun GameOverDialog(
 
     when (status) {
         is GameStatus.Won -> {
-            title = "${status.winner.displayName} Wins"
+            title = when (mode) {
+                GameMode.LocalTwoPlayer -> "${status.winner.displayName} Wins"
+                is GameMode.VsAi -> if (status.winner == mode.aiPlayer) "AI Wins" else "You Win!"
+            }
             subtitle = status.reason.description
-            badgeColor = playerFillColor(status.winner)
+            badgeColor = playerFillColor(status.winner, colors)
         }
 
         is GameStatus.Draw -> {
             title = "Draw"
             subtitle = status.reason.description
-            badgeColor = FlatPalette.MillAccent
+            badgeColor = colors.millAccent
         }
 
         GameStatus.InProgress -> return
@@ -463,8 +545,8 @@ private fun GameOverDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(FlatPalette.BoardSurface, RoundedCornerShape(20.dp))
-                .border(1.5.dp, FlatPalette.Border, RoundedCornerShape(20.dp))
+                .background(colors.boardSurface, RoundedCornerShape(20.dp))
+                .border(1.5.dp, colors.border, RoundedCornerShape(20.dp))
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -479,13 +561,13 @@ private fun GameOverDialog(
                 text = title,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = FlatPalette.TextPrimary
+                color = colors.textPrimary
             )
 
             Text(
                 text = subtitle,
                 fontSize = 14.sp,
-                color = FlatPalette.TextSecondary,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center
             )
 
@@ -493,7 +575,7 @@ private fun GameOverDialog(
                 text = "Completed in $moveCount moves",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = FlatPalette.TextMuted
+                color = colors.textMuted
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -502,7 +584,7 @@ private fun GameOverDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(FlatPalette.PlayerOne)
+                    .background(colors.primaryButtonBg)
                     .clickable(onClick = onPlayAgain)
                     .padding(vertical = 14.dp),
                 contentAlignment = Alignment.Center
@@ -511,7 +593,7 @@ private fun GameOverDialog(
                     text = "Play Again",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = colors.primaryButtonText
                 )
             }
 
@@ -519,8 +601,8 @@ private fun GameOverDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(FlatPalette.Background)
-                    .border(1.dp, FlatPalette.Border, RoundedCornerShape(12.dp))
+                    .background(colors.background)
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                     .clickable(onClick = onBackHome)
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
@@ -529,7 +611,7 @@ private fun GameOverDialog(
                     text = "Main Menu",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = FlatPalette.TextPrimary
+                    color = colors.textPrimary
                 )
             }
         }
