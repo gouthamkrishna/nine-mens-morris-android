@@ -39,14 +39,27 @@ data class GameUiState(
     val capturablePositions: Set<Int> = emptySet(),
     val activeMills: List<Pair<Mill, Player>> = emptyList(),
     val isAiThinking: Boolean = false,
+    val undoUsedOne: Boolean = false,
+    val undoUsedTwo: Boolean = false,
+    val undoOwner: Player? = null,
     val canUndo: Boolean = false,
     val showRulesSheet: Boolean = false
-)
+) {
+    fun hasUndoRemaining(player: Player): Boolean = when (player) {
+        Player.ONE -> !undoUsedOne
+        Player.TWO -> !undoUsedTwo
+    }
+}
 
 class GameViewModel @JvmOverloads constructor(
     private val aiThinkDelayMs: Long = 380L,
     private val aiCaptureDelayMs: Long = 460L
 ) : ViewModel() {
+
+    private companion object {
+        // Bounded history keeps memory strictly O(1): once-per-player undo never needs more than a few recent plies.
+        const val MAX_HISTORY_SIZE = 8
+    }
 
     private val history = ArrayDeque<GameState>()
     private var aiJob: Job? = null
@@ -109,7 +122,13 @@ class GameViewModel @JvmOverloads constructor(
         val current = _uiState.value
         _uiState.value = buildUiState(
             gameState = initial,
-            base = current.copy(screen = AppScreen.PLAYING, showRulesSheet = false, isAiThinking = false)
+            base = current.copy(
+                screen = AppScreen.PLAYING,
+                showRulesSheet = false,
+                isAiThinking = false,
+                undoUsedOne = false,
+                undoUsedTwo = false
+            )
         )
         scheduleAiTurnIfNeeded()
     }
@@ -127,14 +146,26 @@ class GameViewModel @JvmOverloads constructor(
                 selectedPosition = null,
                 validDestinations = emptySet(),
                 isAiThinking = false,
+                undoUsedOne = false,
+                undoUsedTwo = false,
+                undoOwner = null,
                 canUndo = false
             )
         }
     }
 
+    /**
+     * Undoes the most recent player turn, strictly capped at once per game per player.
+     * - In Local 2 Players: consumes the undo allowance of the player whose last action is reverted.
+     * - In Play vs AI: rolls back past any AI reply to the human player's previous turn and consumes
+     *   the human player's single undo for this game.
+     */
     fun undo() {
         val current = _uiState.value
-        if (history.isEmpty()) return
+        if (!current.canUndo || history.isEmpty()) return
+
+        val actingUndoOwner = current.undoOwner ?: return
+        if (!current.hasUndoRemaining(actingUndoOwner)) return
 
         cancelAiJob()
         val mode = current.gameState.config.mode
@@ -142,7 +173,6 @@ class GameViewModel @JvmOverloads constructor(
         val targetState: GameState = when (mode) {
             GameMode.LocalTwoPlayer -> history.removeLast()
             is GameMode.VsAi -> {
-                // Roll back past AI replies so Undo lands cleanly on the human's previous decision.
                 var popped = history.removeLast()
                 while (popped.currentPlayer == mode.aiPlayer && history.isNotEmpty()) {
                     popped = history.removeLast()
@@ -151,9 +181,15 @@ class GameViewModel @JvmOverloads constructor(
             }
         }
 
+        val nextBase = current.copy(
+            isAiThinking = false,
+            undoUsedOne = current.undoUsedOne || actingUndoOwner == Player.ONE,
+            undoUsedTwo = current.undoUsedTwo || actingUndoOwner == Player.TWO
+        )
+
         _uiState.value = buildUiState(
             gameState = targetState,
-            base = current.copy(isAiThinking = false)
+            base = nextBase
         )
         scheduleAiTurnIfNeeded()
     }
@@ -214,7 +250,7 @@ class GameViewModel @JvmOverloads constructor(
     private fun applyActionIfValid(action: GameAction) {
         val currentUi = _uiState.value
         val nextState = NineMensMorrisEngine.tryApplyAction(currentUi.gameState, action) ?: return
-        history.addLast(currentUi.gameState)
+        pushHistory(currentUi.gameState)
         _uiState.value = buildUiState(
             gameState = nextState,
             base = currentUi.copy(isAiThinking = false)
@@ -242,19 +278,24 @@ class GameViewModel @JvmOverloads constructor(
             val ai = NineMensMorrisAi(mode.difficulty)
             val action = ai.chooseAction(state)
 
-            // Guard against stale job after undo/restart
             val latest = _uiState.value
             if (latest.screen != AppScreen.PLAYING || latest.gameState != state) return@launch
 
             val nextState = NineMensMorrisEngine.tryApplyAction(state, action) ?: return@launch
-            history.addLast(state)
+            pushHistory(state)
             _uiState.value = buildUiState(
                 gameState = nextState,
                 base = latest.copy(isAiThinking = false)
             )
 
-            // If the AI formed a mill, it still has a pending capture turn; schedule it cleanly.
             scheduleAiTurnIfNeeded()
+        }
+    }
+
+    private fun pushHistory(state: GameState) {
+        history.addLast(state)
+        while (history.size > MAX_HISTORY_SIZE) {
+            history.removeFirst()
         }
     }
 
@@ -263,12 +304,14 @@ class GameViewModel @JvmOverloads constructor(
         aiJob = null
     }
 
-    private fun canUndoInCurrentState(state: GameState): Boolean {
-        if (history.isEmpty()) return false
-        val mode = state.config.mode
-        return when (mode) {
-            GameMode.LocalTwoPlayer -> true
-            is GameMode.VsAi -> history.any { it.currentPlayer != mode.aiPlayer }
+    private fun resolveUndoOwner(state: GameState): Player? {
+        if (history.isEmpty() || state.isGameOver) return null
+        return when (val mode = state.config.mode) {
+            GameMode.LocalTwoPlayer -> history.last().currentPlayer
+            is GameMode.VsAi -> {
+                val human = mode.aiPlayer.opponent()
+                if (history.any { it.currentPlayer == human }) human else null
+            }
         }
     }
 
@@ -276,6 +319,8 @@ class GameViewModel @JvmOverloads constructor(
         gameState: GameState,
         base: GameUiState = GameUiState()
     ): GameUiState {
+        val owner = resolveUndoOwner(gameState)
+        val canUndoNow = owner != null && base.hasUndoRemaining(owner)
         return base.copy(
             gameState = gameState,
             selectedPosition = null,
@@ -283,7 +328,8 @@ class GameViewModel @JvmOverloads constructor(
             movablePositions = NineMensMorrisEngine.getMovablePositions(gameState),
             capturablePositions = NineMensMorrisEngine.getCapturablePositions(gameState),
             activeMills = NineMensMorrisEngine.allActiveMills(gameState.board),
-            canUndo = canUndoInCurrentState(gameState)
+            undoOwner = owner,
+            canUndo = canUndoNow
         )
     }
 

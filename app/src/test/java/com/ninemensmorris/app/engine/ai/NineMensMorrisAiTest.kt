@@ -120,4 +120,17 @@ class NineMensMorrisAiTest {
         }
         assertTrue(plies > 0)
     }
+
+    @Test
+    fun hardAiHonorsCooperativeCancellationImmediately() {
+        val state = NineMensMorrisEngine.createInitialState()
+        val ai = NineMensMorrisAi(AiDifficulty.HARD, Random(5))
+        var cancelled = false
+        try {
+            ai.chooseActionBlocking(state) { false }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue("Expected AI search to abort immediately when cancelled", cancelled)
+    }
 }

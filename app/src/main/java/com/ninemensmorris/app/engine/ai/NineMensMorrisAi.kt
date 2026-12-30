@@ -10,7 +10,9 @@ import com.ninemensmorris.app.engine.Player
 import com.ninemensmorris.app.engine.PlayerController
 import com.ninemensmorris.app.engine.PlayerPhase
 import com.ninemensmorris.app.engine.TurnAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
@@ -43,20 +45,38 @@ class NineMensMorrisAi(
     }
 
     override suspend fun chooseAction(state: GameState): GameAction = withContext(Dispatchers.Default) {
-        chooseActionBlocking(state)
+        chooseActionBlocking(state) { isActive }
     }
 
-    fun chooseActionBlocking(state: GameState): GameAction {
+    fun chooseActionBlocking(
+        state: GameState,
+        isActiveCheck: () -> Boolean = { true }
+    ): GameAction {
         val legalActions = NineMensMorrisEngine.getLegalActions(state)
         require(legalActions.isNotEmpty()) { "No legal actions available for AI." }
         if (legalActions.size == 1) return legalActions.first()
 
         return when (difficulty) {
             AiDifficulty.EASY -> chooseEasyAction(state, legalActions)
-            AiDifficulty.MEDIUM -> chooseSearchAction(state, legalActions, depth = 2, jitter = 18, nodeBudget = 6_000)
+            AiDifficulty.MEDIUM -> chooseSearchAction(
+                state = state,
+                legalActions = legalActions,
+                depth = 2,
+                jitter = 18,
+                nodeBudget = 6_000,
+                isActiveCheck = isActiveCheck
+            )
+
             AiDifficulty.HARD -> {
                 val depth = determineHardDepth(state)
-                chooseSearchAction(state, legalActions, depth = depth, jitter = 2, nodeBudget = 45_000)
+                chooseSearchAction(
+                    state = state,
+                    legalActions = legalActions,
+                    depth = depth,
+                    jitter = 2,
+                    nodeBudget = 45_000,
+                    isActiveCheck = isActiveCheck
+                )
             }
         }
     }
@@ -73,8 +93,6 @@ class NineMensMorrisAi(
     }
 
     private fun chooseEasyAction(state: GameState, legalActions: List<GameAction>): GameAction {
-        // 50% of the time take an immediate tactical opportunity (mill or smart capture);
-        // otherwise pick randomly with mild preference for good intersections.
         if (random.nextFloat() < 0.50f) {
             val ordered = orderActions(state, legalActions)
             val topPool = ordered.take(min(3, ordered.size))
@@ -88,7 +106,8 @@ class NineMensMorrisAi(
         legalActions: List<GameAction>,
         depth: Int,
         jitter: Int,
-        nodeBudget: Int
+        nodeBudget: Int,
+        isActiveCheck: () -> Boolean
     ): GameAction {
         val aiPlayer = state.currentPlayer
         val ordered = orderActions(state, legalActions)
@@ -101,9 +120,8 @@ class NineMensMorrisAi(
         val beta = INF
 
         for (action in ordered) {
+            if (!isActiveCheck()) throw CancellationException("AI search cancelled")
             val next = NineMensMorrisEngine.applyAction(state, action)
-            // Capture keeps the same player; give capture plies zero depth cost so mill->capture
-            // is evaluated atomically without horizon artifacts.
             val nextDepth = if (next.turnAction == TurnAction.CAPTURE) depth else depth - 1
             val score = alphaBeta(
                 state = next,
@@ -111,7 +129,8 @@ class NineMensMorrisAi(
                 alpha = alpha,
                 beta = beta,
                 aiPlayer = aiPlayer,
-                budget = counter
+                budget = counter,
+                isActiveCheck = isActiveCheck
             )
             scoredActions.add(action to score)
             if (score > bestScore) {
@@ -130,9 +149,13 @@ class NineMensMorrisAi(
         alpha: Int,
         beta: Int,
         aiPlayer: Player,
-        budget: SearchBudget
+        budget: SearchBudget,
+        isActiveCheck: () -> Boolean
     ): Int {
         budget.visited++
+        if ((budget.visited and 0xFF) == 0 && !isActiveCheck()) {
+            throw CancellationException("AI search cancelled")
+        }
 
         when (val status = state.status) {
             is GameStatus.Won -> {
@@ -162,7 +185,7 @@ class NineMensMorrisAi(
             for (action in ordered) {
                 val next = NineMensMorrisEngine.applyAction(state, action)
                 val nextDepth = if (next.turnAction == TurnAction.CAPTURE) depth else depth - 1
-                val score = alphaBeta(next, nextDepth, a, b, aiPlayer, budget)
+                val score = alphaBeta(next, nextDepth, a, b, aiPlayer, budget, isActiveCheck)
                 value = max(value, score)
                 a = max(a, value)
                 if (a >= b || budget.exceeded) break
@@ -173,7 +196,7 @@ class NineMensMorrisAi(
             for (action in ordered) {
                 val next = NineMensMorrisEngine.applyAction(state, action)
                 val nextDepth = if (next.turnAction == TurnAction.CAPTURE) depth else depth - 1
-                val score = alphaBeta(next, nextDepth, a, b, aiPlayer, budget)
+                val score = alphaBeta(next, nextDepth, a, b, aiPlayer, budget, isActiveCheck)
                 value = min(value, score)
                 b = min(b, value)
                 if (b <= a || budget.exceeded) break

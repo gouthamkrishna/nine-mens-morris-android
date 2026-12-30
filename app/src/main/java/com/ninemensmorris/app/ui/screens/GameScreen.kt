@@ -170,6 +170,27 @@ fun GameScreen(
         )
 
         // 5. Bottom Controls (Undo, Moves, Reset)
+        val undoLabel = when (mode) {
+            is GameMode.VsAi -> {
+                val human = mode.aiPlayer.opponent()
+                val left = if (uiState.hasUndoRemaining(human)) 1 else 0
+                "Undo ($left)"
+            }
+
+            GameMode.LocalTwoPlayer -> {
+                val owner = uiState.undoOwner
+                when {
+                    owner == null -> "Undo"
+                    uiState.hasUndoRemaining(owner) -> {
+                        val tag = if (owner == Player.ONE) "P1" else "P2"
+                        "Undo · $tag"
+                    }
+
+                    else -> "Undo used"
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -177,7 +198,7 @@ fun GameScreen(
         ) {
             FlatActionPill(
                 icon = Icons.AutoMirrored.Rounded.Undo,
-                label = "Undo",
+                label = undoLabel,
                 enabled = uiState.canUndo,
                 colors = colors,
                 onClick = onUndo

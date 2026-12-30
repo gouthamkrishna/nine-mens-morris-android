@@ -85,4 +85,52 @@ class GameViewModelTest {
         assertEquals(AiDifficulty.HARD, vsAi.difficulty)
         assertEquals(Player.TWO, vsAi.aiPlayer)
     }
+
+    @Test
+    fun undoIsLimitedToOncePerGamePerPlayerAndResetsOnRestart() {
+        val vm = GameViewModel()
+        vm.startLocalTwoPlayerGame()
+
+        // P1 places at 0 -> P1 can undo
+        vm.onPointTapped(0)
+        assertTrue(vm.uiState.value.canUndo)
+        assertEquals(Player.ONE, vm.uiState.value.undoOwner)
+
+        // P1 uses their 1 undo
+        vm.undo()
+        assertTrue(vm.uiState.value.undoUsedOne)
+        assertFalse(vm.uiState.value.undoUsedTwo)
+        assertNull(vm.uiState.value.gameState.board[0])
+
+        // P1 places again at 1 -> P1 already spent their undo, so Undo is disabled
+        vm.onPointTapped(1)
+        assertEquals(Player.ONE, vm.uiState.value.undoOwner)
+        assertFalse(vm.uiState.value.canUndo)
+
+        // Calling undo() anyway is a no-op
+        vm.undo()
+        assertEquals(Player.ONE, vm.uiState.value.gameState.board[1])
+
+        // P2 places at 8 -> P2 still has their 1 undo!
+        vm.onPointTapped(8)
+        assertEquals(Player.TWO, vm.uiState.value.undoOwner)
+        assertTrue(vm.uiState.value.canUndo)
+
+        // P2 uses their 1 undo
+        vm.undo()
+        assertTrue(vm.uiState.value.undoUsedOne)
+        assertTrue(vm.uiState.value.undoUsedTwo)
+        assertNull(vm.uiState.value.gameState.board[8])
+
+        // P2 places again -> Undo now disabled for P2 as well
+        vm.onPointTapped(9)
+        assertFalse(vm.uiState.value.canUndo)
+
+        // Restart restores both players' undo allowances
+        vm.restartGame()
+        assertFalse(vm.uiState.value.undoUsedOne)
+        assertFalse(vm.uiState.value.undoUsedTwo)
+        vm.onPointTapped(0)
+        assertTrue(vm.uiState.value.canUndo)
+    }
 }

@@ -1,10 +1,9 @@
 package com.ninemensmorris.app.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -53,17 +54,25 @@ fun MorrisBoardCanvas(
     val haptic = LocalHapticFeedback.current
     val latestOnTap by rememberUpdatedState(onPointTapped)
     val latestEnabled by rememberUpdatedState(interactionEnabled)
+    val newlyFormedSet = remember(gameState.lastFormedMills) { gameState.lastFormedMills.toSet() }
 
-    val pulseTransition = rememberInfiniteTransition(label = "capturePulse")
-    val capturePulse by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "capturePulseFactor"
-    )
+    // Run pulse animation ONLY while capture targets are visible; idle board incurs zero redraws.
+    val shouldPulse = interactionEnabled && capturablePositions.isNotEmpty()
+    val capturePulseAnim = remember { Animatable(0f) }
+    LaunchedEffect(shouldPulse) {
+        if (shouldPulse) {
+            capturePulseAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                )
+            )
+        } else {
+            capturePulseAnim.snapTo(0f)
+        }
+    }
+    val capturePulse = if (shouldPulse) capturePulseAnim.value else 0f
 
     val shape = RoundedCornerShape(20.dp)
 
@@ -137,7 +146,6 @@ fun MorrisBoardCanvas(
             }
 
             // 2. Highlight active mills with crisp flat gold accent lines
-            val newlyFormedSet = gameState.lastFormedMills.toSet()
             for ((mill, _) in activeMills) {
                 val isFresh = mill in newlyFormedSet
                 drawLine(
