@@ -63,6 +63,7 @@ class GameViewModel @JvmOverloads constructor(
 
     private val history = ArrayDeque<GameState>()
     private var aiJob: Job? = null
+    private var pendingAiCapture: Int? = null
 
     private val _uiState = MutableStateFlow(buildUiState(NineMensMorrisEngine.createInitialState()))
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
@@ -275,8 +276,20 @@ class GameViewModel @JvmOverloads constructor(
             val minPauseMs = if (state.turnAction == TurnAction.CAPTURE) aiCaptureDelayMs else aiThinkDelayMs
             val startMs = System.currentTimeMillis()
 
-            val ai = NineMensMorrisAi(mode.difficulty)
-            val action = ai.chooseAction(state)
+            val cachedCapture = if (state.turnAction == TurnAction.CAPTURE) pendingAiCapture else null
+            pendingAiCapture = null
+
+            val action: GameAction = if (
+                cachedCapture != null &&
+                cachedCapture in NineMensMorrisEngine.getCapturablePositions(state)
+            ) {
+                GameAction.Capture(cachedCapture)
+            } else {
+                val ai = NineMensMorrisAi(mode.difficulty)
+                val result = ai.chooseActionWithStatsAsync(state)
+                pendingAiCapture = result.plannedCapture
+                result.action
+            }
 
             val elapsedMs = System.currentTimeMillis() - startMs
             val remainingDelayMs = minPauseMs - elapsedMs
@@ -306,6 +319,7 @@ class GameViewModel @JvmOverloads constructor(
     private fun cancelAiJob() {
         aiJob?.cancel()
         aiJob = null
+        pendingAiCapture = null
     }
 
     private fun resolveUndoOwner(state: GameState): Player? {

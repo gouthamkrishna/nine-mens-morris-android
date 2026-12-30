@@ -33,6 +33,8 @@ data class FlatColors(
     val isDark: Boolean,
     val background: Color,
     val surface: Color,
+    val surfaceElevated: Color,
+    val surfaceElevatedBorder: Color,
     val boardSurface: Color,
     val border: Color,
     val boardLine: Color,
@@ -61,6 +63,8 @@ val LightFlatColors = FlatColors(
     isDark = false,
     background = Color(0xFFF5F2EB),
     surface = Color(0xFFEAE5DB),
+    surfaceElevated = Color(0xFFFBF9F5),
+    surfaceElevatedBorder = Color(0xFFD6CFC1),
     boardSurface = Color(0xFFFBF9F5),
     border = Color(0xFFDAD4C7),
     boardLine = Color(0xFFBDB5A5),
@@ -89,6 +93,8 @@ val DarkFlatColors = FlatColors(
     isDark = true,
     background = Color(0xFF13161B),      // Matte Charcoal
     surface = Color(0xFF1D222A),         // Flat Slate
+    surfaceElevated = Color(0xFF2C3442), // Clearly lifted active pill surface in Dark Mode
+    surfaceElevatedBorder = Color(0xFF455064),
     boardSurface = Color(0xFF181C22),    // Matte Dark Board
     border = Color(0xFF2D3440),
     boardLine = Color(0xFF485263),

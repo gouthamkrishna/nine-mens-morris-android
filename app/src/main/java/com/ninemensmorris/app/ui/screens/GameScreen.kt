@@ -5,9 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,8 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -28,6 +33,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +51,7 @@ import com.ninemensmorris.app.engine.BoardTopology
 import com.ninemensmorris.app.engine.GameMode
 import com.ninemensmorris.app.engine.GameState
 import com.ninemensmorris.app.engine.GameStatus
+import com.ninemensmorris.app.engine.NineMensMorrisEngine
 import com.ninemensmorris.app.engine.Player
 import com.ninemensmorris.app.engine.PlayerPhase
 import com.ninemensmorris.app.engine.TurnAction
@@ -52,6 +62,11 @@ import com.ninemensmorris.app.ui.components.playerOnFillColor
 import com.ninemensmorris.app.ui.theme.AppTheme
 import com.ninemensmorris.app.ui.theme.FlatColors
 import com.ninemensmorris.app.ui.theme.ThemeMode
+
+private enum class PendingConfirmAction {
+    RESET,
+    LEAVE
+}
 
 @Composable
 fun GameScreen(
@@ -66,6 +81,16 @@ fun GameScreen(
     val colors = AppTheme.colors
     val state = uiState.gameState
     val mode = state.config.mode
+
+    var confirmAction by remember { mutableStateOf<PendingConfirmAction?>(null) }
+    val needsConfirmation = (state.moveCount > 0 || state.turnAction == TurnAction.CAPTURE) && !state.isGameOver
+
+    val handleBackClick = {
+        if (needsConfirmation) confirmAction = PendingConfirmAction.LEAVE else onBackHome()
+    }
+    val handleResetClick = {
+        if (needsConfirmation) confirmAction = PendingConfirmAction.RESET else onRestart()
+    }
 
     // In VsAi mode, always seat the human player at the bottom and the AI at the top.
     val topPlayer: Player
@@ -88,138 +113,269 @@ fun GameScreen(
         ThemeMode.DARK -> Icons.Outlined.DarkMode
     }
 
-    Column(
+    val undoLabel = when (mode) {
+        is GameMode.VsAi -> {
+            val human = mode.aiPlayer.opponent()
+            val left = if (uiState.hasUndoRemaining(human)) 1 else 0
+            "Undo ($left)"
+        }
+
+        GameMode.LocalTwoPlayer -> {
+            val owner = uiState.undoOwner
+            when {
+                owner == null -> "Undo"
+                uiState.hasUndoRemaining(owner) -> {
+                    val tag = if (owner == Player.ONE) "P1" else "P2"
+                    "Undo · $tag"
+                }
+
+                else -> "Undo used"
+            }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // 1. Minimal Top Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            FlatIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to menu",
-                colors = colors,
-                onClick = onBackHome
-            )
+        val isWideLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
 
-            PhaseBadge(state = state, colors = colors)
+        if (isWideLandscape) {
+            // 2-pane responsive tablet / landscape layout: Square board on left, HUD sidebar on right
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val boardSide = minOf(maxWidth, maxHeight)
+                    MorrisBoardCanvas(
+                        gameState = state,
+                        selectedPosition = uiState.selectedPosition,
+                        validDestinations = uiState.validDestinations,
+                        capturablePositions = uiState.capturablePositions,
+                        activeMills = uiState.activeMills,
+                        interactionEnabled = !state.isGameOver && !uiState.isAiThinking,
+                        onPointTapped = onPointTapped,
+                        modifier = Modifier.size(boardSide)
+                    )
+                }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlatIconButton(
-                    icon = themeIcon,
-                    contentDescription = "Theme: ${uiState.themeMode.label}",
-                    colors = colors,
-                    onClick = onCycleTheme
-                )
-                FlatIconButton(
-                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                    contentDescription = "How to play",
-                    colors = colors,
-                    onClick = onOpenRules
-                )
-            }
-        }
-
-        // 2. Top Player HUD
-        PlayerHudCard(
-            player = topPlayer,
-            label = playerDisplayLabel(topPlayer, mode),
-            state = state,
-            isActive = !state.isGameOver && state.currentPlayer == topPlayer,
-            colors = colors
-        )
-
-        // 3. Status Prompt Strip + Board
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            StatusBanner(
-                state = state,
-                hasSelection = uiState.selectedPosition != null,
-                isAiThinking = uiState.isAiThinking,
-                colors = colors
-            )
-
-            MorrisBoardCanvas(
-                gameState = state,
-                selectedPosition = uiState.selectedPosition,
-                validDestinations = uiState.validDestinations,
-                capturablePositions = uiState.capturablePositions,
-                activeMills = uiState.activeMills,
-                interactionEnabled = !state.isGameOver && !uiState.isAiThinking,
-                onPointTapped = onPointTapped
-            )
-        }
-
-        // 4. Bottom Player HUD
-        PlayerHudCard(
-            player = bottomPlayer,
-            label = playerDisplayLabel(bottomPlayer, mode),
-            state = state,
-            isActive = !state.isGameOver && state.currentPlayer == bottomPlayer,
-            colors = colors
-        )
-
-        // 5. Bottom Controls (Undo, Moves, Reset)
-        val undoLabel = when (mode) {
-            is GameMode.VsAi -> {
-                val human = mode.aiPlayer.opponent()
-                val left = if (uiState.hasUndoRemaining(human)) 1 else 0
-                "Undo ($left)"
-            }
-
-            GameMode.LocalTwoPlayer -> {
-                val owner = uiState.undoOwner
-                when {
-                    owner == null -> "Undo"
-                    uiState.hasUndoRemaining(owner) -> {
-                        val tag = if (owner == Player.ONE) "P1" else "P2"
-                        "Undo · $tag"
+                Column(
+                    modifier = Modifier
+                        .width(340.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Sidebar top utility bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FlatIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to menu",
+                            colors = colors,
+                            onClick = handleBackClick
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlatIconButton(
+                                icon = themeIcon,
+                                contentDescription = "Theme: ${uiState.themeMode.label}",
+                                colors = colors,
+                                onClick = onCycleTheme
+                            )
+                            FlatIconButton(
+                                icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                                contentDescription = "How to play",
+                                colors = colors,
+                                onClick = onOpenRules
+                            )
+                        }
                     }
 
-                    else -> "Undo used"
+                    // Middle status & HUD stack
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        PhaseBadge(state = state, colors = colors)
+
+                        PlayerHudCard(
+                            player = topPlayer,
+                            label = playerDisplayLabel(topPlayer, mode),
+                            state = state,
+                            isActive = !state.isGameOver && state.currentPlayer == topPlayer,
+                            colors = colors
+                        )
+
+                        StatusBanner(
+                            state = state,
+                            hasSelection = uiState.selectedPosition != null,
+                            isAiThinking = uiState.isAiThinking,
+                            colors = colors
+                        )
+
+                        PlayerHudCard(
+                            player = bottomPlayer,
+                            label = playerDisplayLabel(bottomPlayer, mode),
+                            state = state,
+                            isActive = !state.isGameOver && state.currentPlayer == bottomPlayer,
+                            colors = colors
+                        )
+                    }
+
+                    // Bottom Controls
+                    BottomControlsRow(
+                        undoLabel = undoLabel,
+                        canUndo = uiState.canUndo,
+                        canReset = state.moveCount > 0 || state.turnAction == TurnAction.CAPTURE,
+                        moveCount = state.moveCount,
+                        colors = colors,
+                        onUndo = onUndo,
+                        onReset = handleResetClick
+                    )
+                }
+            }
+        } else {
+            // Portrait phone & portrait tablet layout (centered max-width 560dp, zero clipping)
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // 1. Optically centered Top Bar
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        FlatIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to menu",
+                            colors = colors,
+                            onClick = handleBackClick,
+                            modifier = Modifier.align(Alignment.CenterStart)
+                        )
+
+                        PhaseBadge(
+                            state = state,
+                            colors = colors,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        ) {
+                            FlatIconButton(
+                                icon = themeIcon,
+                                contentDescription = "Theme: ${uiState.themeMode.label}",
+                                colors = colors,
+                                onClick = onCycleTheme
+                            )
+                            FlatIconButton(
+                                icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                                contentDescription = "How to play",
+                                colors = colors,
+                                onClick = onOpenRules
+                            )
+                        }
+                    }
+
+                    // 2. Top Player HUD
+                    PlayerHudCard(
+                        player = topPlayer,
+                        label = playerDisplayLabel(topPlayer, mode),
+                        state = state,
+                        isActive = !state.isGameOver && state.currentPlayer == topPlayer,
+                        colors = colors
+                    )
+
+                    // 3. Status Prompt Strip
+                    StatusBanner(
+                        state = state,
+                        hasSelection = uiState.selectedPosition != null,
+                        isAiThinking = uiState.isAiThinking,
+                        colors = colors
+                    )
+
+                    // 4. Square Board constrained strictly to remaining viewport area
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val boardSide = minOf(maxWidth, maxHeight)
+                        MorrisBoardCanvas(
+                            gameState = state,
+                            selectedPosition = uiState.selectedPosition,
+                            validDestinations = uiState.validDestinations,
+                            capturablePositions = uiState.capturablePositions,
+                            activeMills = uiState.activeMills,
+                            interactionEnabled = !state.isGameOver && !uiState.isAiThinking,
+                            onPointTapped = onPointTapped,
+                            modifier = Modifier.size(boardSide)
+                        )
+                    }
+
+                    // 5. Bottom Player HUD
+                    PlayerHudCard(
+                        player = bottomPlayer,
+                        label = playerDisplayLabel(bottomPlayer, mode),
+                        state = state,
+                        isActive = !state.isGameOver && state.currentPlayer == bottomPlayer,
+                        colors = colors
+                    )
+
+                    // 6. Bottom Controls
+                    BottomControlsRow(
+                        undoLabel = undoLabel,
+                        canUndo = uiState.canUndo,
+                        canReset = state.moveCount > 0 || state.turnAction == TurnAction.CAPTURE,
+                        moveCount = state.moveCount,
+                        colors = colors,
+                        onUndo = onUndo,
+                        onReset = handleResetClick
+                    )
                 }
             }
         }
+    }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            FlatActionPill(
-                icon = Icons.AutoMirrored.Rounded.Undo,
-                label = undoLabel,
-                enabled = uiState.canUndo,
-                colors = colors,
-                onClick = onUndo
-            )
-
-            Text(
-                text = "MOVES · ${state.moveCount}",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp,
-                color = colors.textMuted
-            )
-
-            FlatActionPill(
-                icon = Icons.Rounded.Refresh,
-                label = "Reset",
-                enabled = state.moveCount > 0 || state.turnAction == TurnAction.CAPTURE,
-                colors = colors,
-                onClick = onRestart
-            )
-        }
+    confirmAction?.let { pending ->
+        ConfirmActionDialog(
+            title = if (pending == PendingConfirmAction.RESET) "Restart Match?" else "Leave Match?",
+            message = if (pending == PendingConfirmAction.RESET) {
+                "Your current board progress will be cleared."
+            } else {
+                "Return to the main menu? Your current game will not be saved."
+            },
+            confirmLabel = if (pending == PendingConfirmAction.RESET) "Restart" else "Leave",
+            colors = colors,
+            onConfirm = {
+                confirmAction = null
+                if (pending == PendingConfirmAction.RESET) onRestart() else onBackHome()
+            },
+            onDismiss = { confirmAction = null }
+        )
     }
 
     if (state.isGameOver) {
@@ -234,6 +390,47 @@ fun GameScreen(
     }
 }
 
+@Composable
+private fun BottomControlsRow(
+    undoLabel: String,
+    canUndo: Boolean,
+    canReset: Boolean,
+    moveCount: Int,
+    colors: FlatColors,
+    onUndo: () -> Unit,
+    onReset: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        FlatActionPill(
+            icon = Icons.AutoMirrored.Rounded.Undo,
+            label = undoLabel,
+            enabled = canUndo,
+            colors = colors,
+            onClick = onUndo
+        )
+
+        Text(
+            text = "MOVES · $moveCount",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.sp,
+            color = colors.textMuted
+        )
+
+        FlatActionPill(
+            icon = Icons.Rounded.Refresh,
+            label = "Reset",
+            enabled = canReset,
+            colors = colors,
+            onClick = onReset
+        )
+    }
+}
+
 private fun playerDisplayLabel(player: Player, mode: GameMode): String = when (mode) {
     GameMode.LocalTwoPlayer -> player.displayName
     is GameMode.VsAi -> {
@@ -244,7 +441,8 @@ private fun playerDisplayLabel(player: Player, mode: GameMode): String = when (m
 @Composable
 private fun PhaseBadge(
     state: GameState,
-    colors: FlatColors
+    colors: FlatColors,
+    modifier: Modifier = Modifier
 ) {
     val isCapture = !state.isGameOver && state.turnAction == TurnAction.CAPTURE
     val label = when {
@@ -260,7 +458,7 @@ private fun PhaseBadge(
     val textColor = if (isCapture) colors.captureAccent else colors.textPrimary
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .background(bg, RoundedCornerShape(10.dp))
             .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -283,7 +481,7 @@ private fun StatusBanner(
     colors: FlatColors
 ) {
     val mode = state.config.mode
-    val (text, accentColor) = when (val status = state.status) {
+    val (baseText, accentColor) = when (val status = state.status) {
         is GameStatus.Won -> {
             val winnerText = when (mode) {
                 GameMode.LocalTwoPlayer -> "${status.winner.displayName} wins!"
@@ -299,7 +497,7 @@ private fun StatusBanner(
 
             if (isAiThinking) {
                 val aiActionText = if (state.turnAction == TurnAction.CAPTURE) {
-                    "$name formed a mill · Choosing capture…"
+                    "$name formed a mill · Removing piece…"
                 } else {
                     "$name is thinking…"
                 }
@@ -322,6 +520,19 @@ private fun StatusBanner(
         }
     }
 
+    val drawCountdown = if (
+        !state.isGameOver &&
+        state.isPlacementComplete &&
+        state.halfMovesWithoutCapture >= 60
+    ) {
+        val remainingFullMoves =
+            ((NineMensMorrisEngine.FIFTY_MOVE_HALF_MOVE_LIMIT - state.halfMovesWithoutCapture + 1) / 2)
+                .coerceAtLeast(1)
+        " · Draw in $remainingFullMoves"
+    } else {
+        ""
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -338,7 +549,7 @@ private fun StatusBanner(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = text,
+            text = baseText + drawCountdown,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = colors.textPrimary,
@@ -438,32 +649,42 @@ private fun PlayerHudCard(
             }
         }
 
-        // 9 minimalist piece pips: filled = in hand, ring = on board, muted = lost
+        // 9 piece pips:
+        // - Phase 1 (unplaced > 0): solid = in hand, ring = on board, muted = lost
+        // - Phase 2/3 (unplaced == 0): solid = active on board, muted = lost (instant strength readout!)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (i in 0 until BoardTopology.PIECES_PER_PLAYER) {
-                when {
-                    i < unplaced -> {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(playerColor, CircleShape)
-                        )
-                    }
+                if (unplaced == 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(if (i < onBoard) playerColor else colors.lostPip, CircleShape)
+                    )
+                } else {
+                    when {
+                        i < unplaced -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(playerColor, CircleShape)
+                            )
+                        }
 
-                    i < unplaced + onBoard -> {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .border(1.8.dp, playerColor, CircleShape)
-                        )
-                    }
+                        i < unplaced + onBoard -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .border(1.8.dp, playerColor, CircleShape)
+                            )
+                        }
 
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(colors.lostPip, CircleShape)
-                        )
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(colors.lostPip, CircleShape)
+                            )
+                        }
                     }
                 }
             }
@@ -476,10 +697,11 @@ private fun FlatIconButton(
     icon: ImageVector,
     contentDescription: String,
     colors: FlatColors,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.boardSurface)
@@ -531,6 +753,80 @@ private fun FlatActionPill(
 }
 
 @Composable
+private fun ConfirmActionDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    colors: FlatColors,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .background(colors.boardSurface, RoundedCornerShape(20.dp))
+                .border(1.5.dp, colors.border, RoundedCornerShape(20.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onDismiss)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Cancel",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.captureAccent)
+                        .clickable(onClick = onConfirm)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = confirmLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun GameOverDialog(
     status: GameStatus,
     mode: GameMode,
@@ -566,6 +862,7 @@ private fun GameOverDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 360.dp)
                 .background(colors.boardSurface, RoundedCornerShape(20.dp))
                 .border(1.5.dp, colors.border, RoundedCornerShape(20.dp))
                 .padding(24.dp),

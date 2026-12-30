@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -139,6 +140,7 @@ fun RulesBottomSheet(onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 520.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -159,7 +161,11 @@ fun RulesBottomSheet(onDismiss: () -> Unit) {
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "${pagerState.currentPage + 1} / ${RULE_PAGES.size}",
+                    text = if (pagerState.currentPage == 0) {
+                        "Swipe →  1 / ${RULE_PAGES.size}"
+                    } else {
+                        "${pagerState.currentPage + 1} / ${RULE_PAGES.size}"
+                    },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textMuted
@@ -284,14 +290,35 @@ private fun RulePageContent(
         // Graphic illustration frame
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .aspectRatio(1f)
+                .size(216.dp)
                 .background(colors.background, RoundedCornerShape(18.dp))
                 .border(1.dp, colors.border, RoundedCornerShape(18.dp))
-                .padding(16.dp),
+                .padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
             RuleGraphicCanvas(illustration = page.illustration, colors = colors)
+        }
+
+        if (page.illustration == RuleIllustration.MILL_AND_CAPTURE) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LegendPill(
+                    marker = "×",
+                    markerBg = colors.captureAccent,
+                    markerText = Color.White,
+                    label = "Removable",
+                    colors = colors
+                )
+                LegendPill(
+                    marker = "◌",
+                    markerBg = colors.surface,
+                    markerText = colors.textSecondary,
+                    label = "Protected mill",
+                    colors = colors
+                )
+            }
         }
 
         // Step tag pill
@@ -343,6 +370,41 @@ private fun RulePageContent(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+}
+
+@Composable
+private fun LegendPill(
+    marker: String,
+    markerBg: Color,
+    markerText: Color,
+    label: String,
+    colors: FlatColors
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .background(markerBg, CircleShape)
+                .border(1.dp, colors.border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = marker,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = markerText
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textSecondary
+        )
     }
 }
 

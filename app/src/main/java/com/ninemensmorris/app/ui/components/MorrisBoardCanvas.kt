@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -23,6 +22,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,15 +74,35 @@ fun MorrisBoardCanvas(
     }
     val capturePulse = if (shouldPulse) capturePulseAnim.value else 0f
 
+    // One-shot smooth 180ms slide animation when a piece moves from -> to (zero idle redraws).
+    val lastMove = gameState.lastMove
+    val slideKey = if (lastMove?.from != null && lastMove.to != null && lastMove.captured == null) {
+        Triple(gameState.moveCount, lastMove.from, lastMove.to)
+    } else {
+        null
+    }
+    val slideAnim = remember { Animatable(1f) }
+    LaunchedEffect(slideKey) {
+        if (slideKey != null) {
+            slideAnim.snapTo(0f)
+            slideAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            )
+        } else {
+            slideAnim.snapTo(1f)
+        }
+    }
+    val slideProgress = slideAnim.value
+
     val shape = RoundedCornerShape(20.dp)
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
             .aspectRatio(1f)
             .background(colors.boardSurface, shape)
             .border(1.5.dp, colors.border, shape)
-            .padding(20.dp)
+            .padding(18.dp)
     ) {
         Canvas(
             modifier = Modifier
@@ -157,8 +177,12 @@ fun MorrisBoardCanvas(
                 )
             }
 
-            // 3. Subtle last-move origin marker
-            val lastMove = gameState.lastMove
+            val pieceRadius = step * 0.33f
+            val emptyDotRadius = step * 0.10f
+            val activePlayerColor = playerFillColor(gameState.currentPlayer, colors)
+            val activePlayerSoft = playerSoftColor(gameState.currentPlayer, colors)
+
+            // 3. Subtle last-move origin marker & last-captured ghost ring
             if (lastMove?.from != null && lastMove.to != null) {
                 drawCircle(
                     color = colors.lastMoveMarker.copy(alpha = 0.30f),
@@ -166,13 +190,28 @@ fun MorrisBoardCanvas(
                     center = pointOffset(lastMove.from)
                 )
             }
+            val capturedPos = lastMove?.captured
+            if (capturedPos != null && gameState.board[capturedPos] == null) {
+                val capCenter = pointOffset(capturedPos)
+                drawCircle(
+                    color = colors.captureAccent.copy(alpha = 0.12f),
+                    radius = pieceRadius * 0.85f,
+                    center = capCenter
+                )
+                drawCircle(
+                    color = colors.captureAccent.copy(alpha = 0.65f),
+                    radius = pieceRadius * 0.85f,
+                    center = capCenter,
+                    style = Stroke(
+                        width = 1.6.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                    )
+                )
+            }
 
-            val pieceRadius = step * 0.34f
-            val emptyDotRadius = step * 0.105f
-            val activePlayerColor = playerFillColor(gameState.currentPlayer, colors)
-            val activePlayerSoft = playerSoftColor(gameState.currentPlayer, colors)
+            // 4. Draw empty points & stationary pieces (defer sliding piece so it renders cleanly on top)
+            val slidingTo = if (slideKey != null && slideProgress < 1f) slideKey.third else -1
 
-            // 4. Draw all 24 points & pieces
             for (pos in 0 until BoardTopology.POINT_COUNT) {
                 val center = pointOffset(pos)
                 val owner = gameState.board[pos]
@@ -184,20 +223,21 @@ fun MorrisBoardCanvas(
                         !gameState.isGameOver
 
                     if (isValidDest) {
+                        // Tightened destination ring (0.70f) prevents overlap on the inner square
                         drawCircle(
                             color = activePlayerSoft,
-                            radius = pieceRadius * 0.82f,
+                            radius = pieceRadius * 0.70f,
                             center = center
                         )
                         drawCircle(
                             color = activePlayerColor,
-                            radius = pieceRadius * 0.82f,
+                            radius = pieceRadius * 0.70f,
                             center = center,
-                            style = Stroke(width = 2.dp.toPx())
+                            style = Stroke(width = 1.8.dp.toPx())
                         )
                         drawCircle(
                             color = activePlayerColor,
-                            radius = emptyDotRadius * 0.85f,
+                            radius = emptyDotRadius * 0.80f,
                             center = center
                         )
                     } else {
@@ -207,10 +247,10 @@ fun MorrisBoardCanvas(
                             center = center
                         )
                     }
-                } else {
+                } else if (pos != slidingTo) {
                     val isSelected = interactionEnabled && pos == selectedPosition
                     val isCapturable = interactionEnabled && pos in capturablePositions
-                    val isLastPlacedOrMoved = lastMove?.to == pos && lastMove.captured == null
+                    val isLastTarget = lastMove?.to == pos
 
                     drawPiece(
                         center = center,
@@ -218,8 +258,31 @@ fun MorrisBoardCanvas(
                         baseRadius = pieceRadius,
                         isSelected = isSelected,
                         isCapturable = isCapturable,
-                        isLastTarget = isLastPlacedOrMoved,
+                        isLastTarget = isLastTarget,
                         capturePulse = capturePulse,
+                        colors = colors
+                    )
+                }
+            }
+
+            // 5. Render currently sliding piece interpolated from -> to on top of the board
+            if (slidingTo != -1 && slideKey != null) {
+                val owner = gameState.board[slidingTo]
+                if (owner != null) {
+                    val startPt = pointOffset(slideKey.second)
+                    val endPt = pointOffset(slidingTo)
+                    val currentCenter = Offset(
+                        x = startPt.x + (endPt.x - startPt.x) * slideProgress,
+                        y = startPt.y + (endPt.y - startPt.y) * slideProgress
+                    )
+                    drawPiece(
+                        center = currentCenter,
+                        owner = owner,
+                        baseRadius = pieceRadius,
+                        isSelected = false,
+                        isCapturable = false,
+                        isLastTarget = true,
+                        capturePulse = 0f,
                         colors = colors
                     )
                 }
@@ -241,24 +304,25 @@ private fun DrawScope.drawPiece(
     val fillColor = playerFillColor(owner, colors)
     val innerRingColor = playerInnerColor(owner, colors)
     val onFillColor = playerOnFillColor(owner, colors)
-    val radius = if (isSelected) baseRadius * 1.1f else baseRadius
+    val radius = if (isSelected) baseRadius * 1.06f else baseRadius
 
+    // Tightened selection halo (1.24f / 1.20f) keeps clean separation on inner square
     if (isSelected) {
         drawCircle(
-            color = fillColor.copy(alpha = 0.18f),
-            radius = radius * 1.38f,
+            color = fillColor.copy(alpha = 0.16f),
+            radius = radius * 1.24f,
             center = center
         )
         drawCircle(
             color = fillColor,
-            radius = radius * 1.32f,
+            radius = radius * 1.20f,
             center = center,
-            style = Stroke(width = 2.2.dp.toPx())
+            style = Stroke(width = 2.dp.toPx())
         )
     }
 
     if (isCapturable) {
-        val haloScale = 1.24f + 0.14f * capturePulse
+        val haloScale = 1.20f + 0.12f * capturePulse
         drawCircle(
             color = colors.captureSoft,
             radius = radius * haloScale,
@@ -268,7 +332,7 @@ private fun DrawScope.drawPiece(
             color = colors.captureAccent,
             radius = radius * haloScale,
             center = center,
-            style = Stroke(width = 2.5.dp.toPx())
+            style = Stroke(width = 2.2.dp.toPx())
         )
     }
 

@@ -85,8 +85,8 @@ internal object BitboardAiEngine {
 
             val degree = BoardTopology.ADJACENCY[pos].size
             JUNCTION_WEIGHT_PHASE1[pos] = when (degree) {
-                4 -> 14
-                3 -> 6
+                4 -> 20
+                3 -> 7
                 else -> 1
             }
             JUNCTION_WEIGHT_PHASE2[pos] = when (degree) {
@@ -113,7 +113,8 @@ internal object BitboardAiEngine {
         val action: GameAction,
         val score: Int,
         val depthReached: Int,
-        val nodesVisited: Int
+        val nodesVisited: Int,
+        val plannedCapture: Int? = null
     )
 
     // Packed move layout (20 bits):
@@ -507,11 +508,19 @@ internal object BitboardAiEngine {
             completedBestMove
         }
 
+        val capPos = moveCap(chosenPacked)
+        val plannedCap = if (moveType(chosenPacked) != MOVE_TYPE_CAPTURE_ONLY && capPos != NO_POS) {
+            capPos
+        } else {
+            null
+        }
+
         return SearchResult(
             action = decodeAction(chosenPacked),
             score = completedBestScore,
             depthReached = completedDepth.coerceAtLeast(1),
-            nodesVisited = ctx.nodesVisited
+            nodesVisited = ctx.nodesVisited,
+            plannedCapture = plannedCap
         )
     }
 

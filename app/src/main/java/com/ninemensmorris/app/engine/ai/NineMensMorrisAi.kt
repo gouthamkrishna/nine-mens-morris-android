@@ -29,9 +29,13 @@ class NineMensMorrisAi(
         const val DEFAULT_HARD_TIME_MS = 650L
     }
 
-    override suspend fun chooseAction(state: GameState): GameAction = withContext(Dispatchers.Default) {
-        chooseActionBlocking(state) { isActive }
-    }
+    override suspend fun chooseAction(state: GameState): GameAction =
+        chooseActionWithStatsAsync(state).action
+
+    internal suspend fun chooseActionWithStatsAsync(state: GameState): BitboardAiEngine.SearchResult =
+        withContext(Dispatchers.Default) {
+            chooseActionWithStats(state) { isActive }
+        }
 
     fun chooseActionBlocking(
         state: GameState,
