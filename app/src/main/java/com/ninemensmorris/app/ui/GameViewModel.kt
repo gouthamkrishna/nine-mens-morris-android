@@ -272,11 +272,15 @@ class GameViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(isAiThinking = true, selectedPosition = null, validDestinations = emptySet()) }
 
         aiJob = viewModelScope.launch {
-            val pauseMs = if (state.turnAction == TurnAction.CAPTURE) aiCaptureDelayMs else aiThinkDelayMs
-            if (pauseMs > 0L) delay(pauseMs)
+            val minPauseMs = if (state.turnAction == TurnAction.CAPTURE) aiCaptureDelayMs else aiThinkDelayMs
+            val startMs = System.currentTimeMillis()
 
             val ai = NineMensMorrisAi(mode.difficulty)
             val action = ai.chooseAction(state)
+
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val remainingDelayMs = minPauseMs - elapsedMs
+            if (remainingDelayMs > 0L) delay(remainingDelayMs)
 
             val latest = _uiState.value
             if (latest.screen != AppScreen.PLAYING || latest.gameState != state) return@launch
